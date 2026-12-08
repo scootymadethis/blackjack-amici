@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#140a11">
+<meta name="description" content="Blackjack tra amici con fiches finte: apri una stanza, manda il link, il banco lo fa il computer.">
+<title>Blackjack tra amici</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500..900&family=Onest:wght@400..800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%230d6b52'/%3E%3Cpath fill='%23f2c96b' d='M12 4C9.6 7.6 5 10 5 13.6c0 2 1.6 3.4 3.4 3.4 1.2 0 2.3-.5 2.9-1.5-.1 1.6-.7 2.9-1.6 4.2h4.6c-.9-1.3-1.5-2.6-1.6-4.2.6 1 1.7 1.5 2.9 1.5 1.8 0 3.4-1.4 3.4-3.4C19 10 14.4 7.6 12 4z'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="suit-S" viewBox="0 0 24 24"><path d="M12 1.8C9 6.6 2.8 9.4 2.8 14.3c0 2.6 2 4.4 4.4 4.4 1.6 0 2.9-.7 3.7-1.9-.2 2-.9 3.7-2.1 5.4h6.4c-1.2-1.7-1.9-3.4-2.1-5.4.8 1.2 2.1 1.9 3.7 1.9 2.4 0 4.4-1.8 4.4-4.4C21.2 9.4 15 6.6 12 1.8z"/></symbol>
+  <symbol id="suit-H" viewBox="0 0 24 24"><path d="M12 21.6S3.9 16.5 2.3 11.2C1.2 7.6 3.3 3.9 6.9 3.9c2.1 0 3.8 1.1 5.1 3.2 1.3-2.1 3-3.2 5.1-3.2 3.6 0 5.7 3.7 4.6 7.3C20.1 16.5 12 21.6 12 21.6z"/></symbol>
+  <symbol id="suit-D" viewBox="0 0 24 24"><path d="M12 1.6 20 12l-8 10.4L4 12z"/></symbol>
+  <symbol id="suit-C" viewBox="0 0 24 24"><path d="M12 2a4.3 4.3 0 0 0-3.7 6.500 4.400 4.400 0 1 0 2.700 6.800c-.2 2.300-.9 4.100-2.100 5.900h6.200c-1.200-1.800-1.900-3.600-2.100-5.900a4.400 4.400 0 1 0 2.700-6.800A4.300 4.300 0 0 0 12 2z"/></symbol>
+</svg>
+
+<main id="home" class="home">
+  <div class="home-art" aria-hidden="true">
+    <div class="home-glow"></div>
+    <div class="home-cards" id="home-cards"></div>
+    <div class="home-chips" id="home-chips"></div>
+  </div>
+  <div class="home-panel">
+    <h1>Blackjack<br>tra amici</h1>
+    <p class="lede">Fiches finte, amici veri. Apri una stanza, manda il link e il banco lo fa il computer.</p>
+    <form id="home-form" autocomplete="off">
+      <label for="name">Il tuo nome al tavolo</label>
+      <div class="home-row">
+        <input id="name" name="name" maxlength="16" placeholder="Come ti chiamano gli amici" required>
+        <button class="btn primary" id="home-go" type="submit">Crea una stanza</button>
+      </div>
+      <p class="home-note" id="home-note" role="status"></p>
+    </form>
+    <p class="fine">Nessun soldo vero, nessun account: si gioca solo per divertimento.</p>
+  </div>
+</main>
+
+<div id="game" class="game" hidden>
+  <header class="bar">
+    <div class="brand">Blackjack tra amici</div>
+    <button class="invite" id="btn-invite" type="button" title="Copia il link per invitare gli amici">
+      <span class="invite-room">Stanza <b id="room-code"></b></span>
+      <span class="invite-cta" id="invite-cta">Copia il link invito</span>
+    </button>
+    <div class="conn" id="conn" role="status"></div>
+    <nav class="bar-actions">
+      <button class="ghost" id="btn-board" type="button">Classifica</button>
+      <button class="ghost" id="btn-rules" type="button">Regole</button>
+      <button class="ghost" id="btn-settings" type="button" hidden>Impostazioni</button>
+      <button class="ghost" id="btn-sound" type="button" aria-pressed="true">Audio sì</button>
+    </nav>
+  </header>
+
+  <div class="stage">
+    <div class="table" id="table">
+      <div class="felt" id="felt">
+        <svg class="felt-art" viewBox="0 0 1000 526" aria-hidden="true">
+          <defs>
+            <path id="arc-a" d="M 235 146 Q 500 292 765 146"/>
+            <path id="arc-b" d="M 232 190 Q 500 320 768 190"/>
+          </defs>
+          <text class="felt-big"><textPath href="#arc-a" startOffset="50%" text-anchor="middle" id="felt-text-a"></textPath></text>
+          <text class="felt-small"><textPath href="#arc-b" startOffset="50%" text-anchor="middle" id="felt-text-b"></textPath></text>
+        </svg>
+        <div class="shoe" id="shoe" aria-hidden="true"><i></i><i></i><i></i><span id="shoe-count"></span></div>
+        <div class="dealer">
+          <div class="dealer-name">Banco</div>
+          <div class="hand-wrap">
+            <div class="cards" id="dealer-cards"></div>
+            <div class="total" id="dealer-total" hidden></div>
+          </div>
+        </div>
+        <div class="status" id="status" role="status"></div>
+        <div class="seats" id="seats"></div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="dock" id="dock"></footer>
+</div>
+
+<dialog id="dlg-settings" class="dlg">
+  <form id="settings-form" method="dialog">
+    <header class="dlg-head">
+      <h2 id="settings-title">Apparecchia il tavolo</h2>
+      <p id="settings-sub">Scegli con quanto si parte, le chip e le regole. Puoi cambiarle tra una mano e l’altra.</p>
+    </header>
+    <div class="dlg-body">
+      <fieldset>
+        <legend>Fiches e puntate</legend>
+        <div class="grid4">
+          <label class="field"><span>Fiches iniziali</span><input type="number" name="startChips" min="1" step="1" inputmode="numeric" required></label>
+          <label class="field"><span>Puntata minima</span><input type="number" name="minBet" min="1" step="1" inputmode="numeric" required></label>
+          <label class="field"><span>Puntata massima</span><input type="number" name="maxBet" min="1" step="1" inputmode="numeric" required></label>
+          <label class="field"><span>Massimo side bet</span><input type="number" name="sideMax" min="1" step="1" inputmode="numeric" required></label>
+        </div>
+        <label class="sw"><input type="checkbox" name="rebuy"><span>Chi resta senza fiches può ricaricare</span></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Chip al tavolo</legend>
+        <p class="hint">Scegli fino a 7 tagli. Tocca una chip per aggiungerla o toglierla.</p>
+        <div class="chip-picker" id="chip-picker"></div>
+        <div class="chip-custom">
+          <label class="field"><span>Taglio personalizzato</span><input type="number" id="chip-custom" min="1" step="1" inputmode="numeric" placeholder="es. 2000"></label>
+          <button class="btn quiet" type="button" id="chip-add">Aggiungi chip</button>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Banco</legend>
+        <div class="grid2">
+          <label class="field"><span>Mazzi nel sabot</span>
+            <select name="decks"><option value="1">1 mazzo</option><option value="2">2 mazzi</option><option value="4">4 mazzi</option><option value="6">6 mazzi</option><option value="8">8 mazzi</option></select>
+          </label>
+          <label class="field"><span>Il blackjack paga</span>
+            <select name="bjPayout"><option value="3:2">3 a 2</option><option value="6:5">6 a 5</option></select>
+          </label>
+        </div>
+        <label class="sw"><input type="checkbox" name="hitSoft17"><span>Il banco chiede carta con 17 morbido (asso + 6)</span></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Mosse dei giocatori</legend>
+        <div class="grid2">
+          <label class="field"><span>Raddoppio</span>
+            <select name="double"><option value="any">Con qualsiasi mano</option><option value="9-11">Solo con 9, 10 o 11</option><option value="off">Non permesso</option></select>
+          </label>
+          <label class="field"><span>Mani massime dopo gli split</span>
+            <select name="maxHands"><option value="2">2 mani</option><option value="3">3 mani</option><option value="4">4 mani</option></select>
+          </label>
+        </div>
+        <label class="sw"><input type="checkbox" name="split"><span>Split delle coppie</span></label>
+        <label class="sw"><input type="checkbox" name="das"><span>Raddoppio dopo lo split</span></label>
+        <label class="sw"><input type="checkbox" name="surrender"><span>Resa: ti ritiri e recuperi metà puntata</span></label>
+        <label class="sw"><input type="checkbox" name="insurance"><span>Assicurazione quando il banco mostra un asso</span></label>
+        <label class="sw"><input type="checkbox" name="hideSecond"><span><b>Seconda carta coperta</b><small>Vedi solo la tua. Quelle degli altri si scoprono a fine mano, o subito se sballano.</small></span></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Side bet</legend>
+        <label class="sw"><input type="checkbox" name="side.pp"><span><b>Perfect Pairs</b><small>Le tue prime due carte sono una coppia. Paga fino a 25 a 1.</small></span></label>
+        <label class="sw"><input type="checkbox" name="side.t3"><span><b>21+3</b><small>Le tue due carte e quella del banco fanno un punto di poker. Paga fino a 100 a 1.</small></span></label>
+        <label class="sw"><input type="checkbox" name="side.hot3"><span><b>Hot 3</b><small>Le stesse tre carte sommano 19, 20 o 21. Paga fino a 100 a 1.</small></span></label>
+        <label class="sw"><input type="checkbox" name="side.bust"><span><b>Bust It</b><small>Il banco sballa: più carte ha pescato, più paga. Fino a 250 a 1.</small></span></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Tempi</legend>
+        <div class="grid2">
+          <label class="field"><span>Tempo per decidere la mossa</span>
+            <select name="turnTime"><option value="0">Nessun limite</option><option value="15">15 secondi</option><option value="30">30 secondi</option><option value="45">45 secondi</option><option value="60">60 secondi</option></select>
+          </label>
+          <label class="field"><span>Tempo per puntare, da quando il primo è pronto</span>
+            <select name="betTime"><option value="0">Si aspetta che tutti siano pronti</option><option value="15">15 secondi</option><option value="20">20 secondi</option><option value="30">30 secondi</option><option value="60">60 secondi</option></select>
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Colore del tavolo</legend>
+        <div class="felt-picker" id="felt-picker"></div>
+      </fieldset>
+    </div>
+    <footer class="dlg-foot">
+      <p class="dlg-error" id="settings-error" role="alert"></p>
+      <button class="btn quiet" type="button" id="settings-cancel">Annulla</button>
+      <button class="btn primary" type="submit" id="settings-save">Apri la stanza</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="dlg-rules" class="dlg">
+  <header class="dlg-head"><h2>Regole di questo tavolo</h2></header>
+  <div class="dlg-body" id="rules-body"></div>
+  <footer class="dlg-foot"><button class="btn primary" type="button" data-close>Chiudi</button></footer>
+</dialog>
+
+<dialog id="dlg-board" class="dlg">
+  <header class="dlg-head"><h2>Classifica</h2><p>Quanto ha guadagnato o perso ognuno rispetto alle fiches ricevute.</p></header>
+  <div class="dlg-body" id="board-body"></div>
+  <footer class="dlg-foot" id="board-foot"><button class="btn primary" type="button" data-close>Chiudi</button></footer>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<canvas id="fx" class="fx" aria-hidden="true"></canvas>
+
+<script src="vendor/mqtt.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

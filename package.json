@@ -1,0 +1,10 @@
+{
+  "name": "blackjack-amici",
+  "private": true,
+  "type": "module",
+  "description": "Blackjack tra amici, senza soldi veri: stanze via link, dealer automatico, side bet.",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "start": "python -m http.server 5173"
+  }
+}
