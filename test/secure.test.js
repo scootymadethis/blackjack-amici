@@ -35,7 +35,7 @@ test('host e giocatore ricavano la stessa chiave privata; gli altri no', async (
   // l'identità è legata alla chiave
   assert.equal(await sec.playerId(sec.b64u.dec(anna.pub)), anna.id);
   assert.notEqual(anna.id, bruno.id);
-  assert.match(anna.id, /^[a-f0-9]{10}$/);
+  assert.match(anna.id, /^[a-f0-9]{32}$/);
 });
 
 test('lo stato del tavolo porta la firma dell’host', async () => {

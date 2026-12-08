@@ -99,7 +99,7 @@ export function decompress(c) {
 
 export async function playerId(pubRaw) {
   const h = await sha256(pubRaw);
-  return [...h.subarray(0, 5)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return [...h.subarray(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export async function newPlayerKeys() {

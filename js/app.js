@@ -445,7 +445,8 @@ function dockState(v, me) {
   const s = v.settings;
   const host = v.players[v.hostId];
   const iAmHost = S.session.isHost;
-  if (!me || me.seat < 0) return { mode: 'watch', free: v.seats.includes(null) };
+  if (!me) return { mode: 'watch', gone: true };
+  if (me.seat < 0) return { mode: 'watch', free: v.seats.includes(null) };
   if (v.phase === 'lobby') return { mode: 'lobby', iAmHost, host: host ? host.name : '', count: seatedPlayers(v).length };
   if (v.phase === 'betting') {
     const others = seatedPlayers(v).filter((p) => p.id !== me.id && p.online);
@@ -517,7 +518,8 @@ function buildDock(d) {
   const wrap = h('div', 'dock-in mode-' + d.mode);
   const say = (text, cls = 'dock-msg') => wrap.append(h('p', cls, text));
   if (d.mode === 'watch') {
-    say(d.free ? 'Stai guardando la partita.' : 'Il tavolo è pieno: stai guardando la partita.');
+    if (d.gone) say('Non sei più a questo tavolo: puoi solo guardare.');
+    else say(d.free ? 'Stai guardando la partita.' : 'Il tavolo è pieno: stai guardando la partita.');
     if (d.free) wrap.append(btn('Siediti al tavolo', 'sit-any', 'primary'));
   } else if (d.mode === 'lobby') {
     if (d.iAmHost) {

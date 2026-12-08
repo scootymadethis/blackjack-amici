@@ -27,7 +27,7 @@ export function parseRoom(hash) {
 
 export async function loadIdentity(store) {
   let me = store.get('me');
-  if (!me || !me.jwk || !me.pub || !me.id) {
+  if (!me || !me.jwk || !me.pub || !/^[a-f0-9]{32}$/.test(me.id || '')) {
     me = await sec.newPlayerKeys();
     store.set('me', me);
   }
@@ -116,6 +116,8 @@ export class HostSession {
     this.peers = {}; // id giocatore -> chiave privata condivisa con lui
     this.lastSeen = {};
     this.lastN = {};
+    this.sess = {}; // id giocatore -> connessione in corso (per il suo "esco")
+    this.banned = {}; // chi è stato tolto dal tavolo non rientra con lo stesso browser
     this.seq = 0;
     this.sid = randomCode(8);
     this.timer = makeTimer();
@@ -163,6 +165,7 @@ export class HostSession {
     this.link = room.link;
     this.state = saved.state;
     this.pubs = saved.pubs || {};
+    this.banned = saved.banned || {};
     this.lastN = saved.lastN || {};
     this.seq = (saved.seq || 0) + 1;
     for (const [pid, pub] of Object.entries(this.pubs)) {
@@ -210,23 +213,33 @@ export class HostSession {
 
   async onMessage(t, payload) {
     const pid = t.split('/').pop();
-    if (pid === this.me.id || !/^[a-f0-9]{10}$/.test(pid)) return;
+    if (pid === this.me.id || this.banned[pid] || !/^[a-f0-9]{32}$/.test(pid)) return;
     let a;
     try {
       const raw = sec.b64u.dec(payload.toString());
       const pub = raw.subarray(0, sec.PUB_LEN);
-      if (!this.peers[pid]) {
+      let key = this.peers[pid];
+      if (!key) {
         // l'identità di un giocatore è l'impronta della sua chiave: non si può prendere quella di un altro
-        if ((await sec.playerId(pub)) !== pid || Object.keys(this.peers).length >= MAX_PLAYERS) return;
-        this.peers[pid] = await this.sec.pairKey(pub);
+        if ((await sec.playerId(pub)) !== pid) return;
+        key = await this.sec.pairKey(pub);
+      }
+      a = await sec.open(key, raw.subarray(sec.PUB_LEN));
+      if (!a || typeof a !== 'object') return;
+      if (!this.peers[pid]) {
+        // Registrato solo ora che il messaggio si è decifrato (cioè viene da chi ha il link),
+        // solo se è un ingresso e solo se c'è posto: chi non ha il link non può occupare la stanza.
+        if (a.t !== 'join' || Object.keys(this.peers).length >= MAX_PLAYERS) return;
+        this.peers[pid] = key;
         this.pubs[pid] = sec.b64u.enc(pub);
       }
-      a = await sec.open(this.peers[pid], raw.subarray(sec.PUB_LEN));
     } catch {
       return; // non decifrabile: non viene da quel giocatore
     }
-    if (!a || typeof a !== 'object') return;
     if (a.t === 'bye') {
+      // Vale una volta sola e solo per la connessione in corso: ritrasmetterlo non serve a niente.
+      if (typeof a.s !== 'number' || a.s !== this.sess[pid]) return;
+      this.sess[pid] = null;
       // Chi ricarica la pagina ha qualche secondo per tornare prima di perdere il turno.
       this.lastSeen[pid] = Math.min(this.lastSeen[pid] || 0, Date.now() - OFFLINE_AFTER + GRACE_AFTER_BYE);
       return;
@@ -235,6 +248,7 @@ export class HostSession {
     if (typeof a.n !== 'number' || a.n <= (this.lastN[pid] || 0)) return;
     this.lastN[pid] = a.n;
     this.lastSeen[pid] = Date.now();
+    if (a.t === 'join' && typeof a.s === 'number') this.sess[pid] = a.s;
     const back = setOnline(this.state, pid, true);
     if (a.t === 'ping') {
       if (back) this.pump();
@@ -261,6 +275,7 @@ export class HostSession {
 
   act(a) {
     const r = applyAction(this.state, this.me.id, a, Date.now());
+    if (r.ok && a.t === 'kick') this.banned[a.pid] = true;
     if (r.ok) this.pump();
     return r;
   }
@@ -274,6 +289,7 @@ export class HostSession {
       hostJwk: this.hostJwk,
       state: this.state,
       pubs: this.pubs,
+      banned: this.banned,
       lastN: this.lastN,
       seq: this.seq,
       at: now,
@@ -344,6 +360,7 @@ export class ClientSession {
     this.onView = onView;
     this.onStatus = onStatus;
     this.n = Date.now();
+    this.session = this.n; // identifica questa connessione
     this.seq = -1;
     this.sid = null;
     this.hostSeen = 0;
@@ -366,18 +383,18 @@ export class ClientSession {
     this.name = name;
     this.sec = await sec.clientSide(this.me, this.room.hostKey);
     this.onStatus('connecting');
-    const will = { topic: topic(this.room.id, 'a/' + this.me.id), payload: await this.packet({ t: 'bye' }), qos: 0, retain: false };
+    const will = { topic: topic(this.room.id, 'a/' + this.me.id), payload: await this.packet({ t: 'bye', s: this.session }), qos: 0, retain: false };
     this.client = await connect(BROKERS[this.room.broker], { will });
     const c = this.client;
     c.on('message', (t, payload) => this.inq(() => this.onMessage(t, payload)));
     c.on('connect', () => {
       c.subscribe(this.topics(), { qos: 1 });
-      this.send({ t: 'join', name: this.name });
+      this.send({ t: 'join', name: this.name, s: this.session });
       this.onStatus(this.hostAway ? 'host-away' : 'online');
     });
     c.on('close', () => this.onStatus('reconnecting'));
     await new Promise((res, rej) => c.subscribe(this.topics(), { qos: 1 }, (e) => (e ? rej(e) : res())));
-    this.send({ t: 'join', name });
+    this.send({ t: 'join', name, s: this.session });
     this.hostSeen = Date.now();
     this.pinger = setInterval(() => {
       this.send({ t: 'ping' });
@@ -411,9 +428,8 @@ export class ClientSession {
     if (t.endsWith('/hb')) {
       if (m.off) {
         if (m.sid !== this.sid) return; // "host uscito" di una vecchia sessione
-        this.hostSeen = 0;
-        this.hostAway = true;
-        this.onStatus('host-away');
+        // Solo un indizio: accorcia l'attesa. Se l'host c'è ancora, il suo prossimo segnale lo smentisce.
+        this.hostSeen = Math.min(this.hostSeen, Date.now() - 8000);
         return;
       }
       if (typeof m.seq !== 'number' || m.seq < this.seq) return;
@@ -452,6 +468,12 @@ export class ClientSession {
     this.seq = m.seq;
     this.view = m;
     this.onView(m);
+    // L'host non mi conosce (per esempio è ripartito proprio mentre entravo): mi ripresento, poche volte.
+    if (!m.players[this.me.id] && (this.rejoins || 0) < 3 && Date.now() - (this.rejoinAt || 0) > 3000) {
+      this.rejoins = (this.rejoins || 0) + 1;
+      this.rejoinAt = Date.now();
+      this.send({ t: 'join', name: this.name, s: this.session });
+    }
   }
 
   sawHost() {
@@ -479,7 +501,7 @@ export class ClientSession {
     clearInterval(this.pinger);
     clearTimeout(this.holdTimer);
     if (this.client) {
-      this.send({ t: 'bye' });
+      this.send({ t: 'bye', s: this.session });
       const c = this.client;
       this.outq(async () => c.end());
     }
