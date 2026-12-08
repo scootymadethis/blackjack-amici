@@ -31,11 +31,18 @@ Il sito è statico: non c'è un server di gioco.
 - I messaggi passano da un relay MQTT pubblico e gratuito. Ce ne sono tre di riserva; il link della stanza dice quale usare.
 - La carta coperta del banco non lascia mai il browser dell'host finché non viene girata.
 
+Il relay è pubblico, quindi tutto ciò che ci passa è protetto (`js/secure.js`):
+
+- Il link invito contiene, dopo il `#`, la chiave pubblica dell'host. Quella parte del link non viene mai inviata a nessun server: chi non ha il link non può leggere né scrivere nulla nella stanza.
+- Lo stato del tavolo è cifrato e firmato dall'host: nemmeno un invitato può falsificarlo.
+- Ogni browser crea una propria coppia di chiavi. Le mosse di un giocatore e la sua vista personale (le carte coperte) sono cifrate solo tra lui e l'host, quindi gli altri non possono leggerle né muovere al suo posto.
+
 Limiti da sapere:
 
 - Se l'host ricarica la pagina la partita riprende; se la chiude, la stanza si ferma finché non torna.
 - Il relay è un servizio gratuito di terzi: può capitare che sia lento o irraggiungibile.
-- È un gioco tra amici: un amico esperto potrebbe curiosare nei messaggi del relay. Non usarlo per giocare soldi.
+- L'host è l'arbitro: il suo browser conosce il mazzo e tutte le carte. È un gioco tra amici, non usarlo per giocare soldi.
+- Chi ha il link invito può entrare: mandalo solo a chi vuoi al tavolo.
 
 ## Sviluppo
 

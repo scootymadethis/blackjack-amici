@@ -13,7 +13,7 @@ import {
   SEATS,
   FELTS,
 } from './engine.js';
-import { HostSession, ClientSession, parseRoom } from './net.js';
+import { HostSession, ClientSession, parseRoom, loadIdentity } from './net.js';
 import { sfx, setMuted } from './sound.js';
 import { burst } from './fx.js';
 
@@ -35,11 +35,6 @@ function chipLabel(v) {
   if (v >= 1000) return r2(v / 1000) + 'K';
   return String(v);
 }
-function rnd(n) {
-  const a = new Uint8Array(n);
-  crypto.getRandomValues(a);
-  return [...a].map((x) => 'abcdefghijklmnopqrstuvwxyz0123456789'[x % 36]).join('');
-}
 
 // "?u=2" separa i dati salvati: serve solo per provare più giocatori nello stesso browser.
 const U = new URLSearchParams(location.search).get('u') || '';
@@ -60,17 +55,8 @@ const store = {
   },
 };
 
-function identity() {
-  let id = store.get('id');
-  if (!id || !id.id || !id.key) {
-    id = { id: rnd(10), key: rnd(20) };
-    store.set('id', id);
-  }
-  return id;
-}
-
 const S = {
-  me: identity(),
+  me: null, // identità di questo browser: una coppia di chiavi creata al primo avvio
   session: null,
   view: null,
   prev: null,
@@ -506,7 +492,7 @@ function dockState(v, me) {
     if (!me.inRound) text = 'Tra poco si punta di nuovo.';
     else if (me.net > 0) text = `Hai vinto ${fmt(me.net)}`;
     else if (me.net < 0) text = `Hai perso ${fmt(-me.net)}`;
-    else text = 'Pari: ti tornano le fiches.';
+    else text = 'Chiudi la mano in pari.';
   } else if (!me.inRound) text = 'Entri dalla prossima mano.';
   else if (v.phase === 'playing' && v.turn) text = `Tocca a ${v.players[v.turn.pid] ? v.players[v.turn.pid].name : '…'}`;
   else if (v.phase === 'dealer') text = 'Gioca il banco.';
@@ -776,7 +762,7 @@ function effects(prev, v, me) {
   if (!prev || S.instant) return;
   if (v.turn && v.turn.pid === S.me.id && !(prev.turn && prev.turn.pid === S.me.id && prev.turn.h === v.turn.h)) {
     sfx.turn();
-    if (navigator.vibrate) navigator.vibrate(60);
+    if (navigator.vibrate && navigator.userActivation && navigator.userActivation.hasBeenActive) navigator.vibrate(60);
   }
   if (v.phase === 'payout' && prev.phase !== 'payout' && me && me.inRound) {
     const bj = me.hands.some((x) => x.result === 'blackjack');
@@ -869,8 +855,7 @@ function onStatus(s) {
 // ---------- invito ----------
 
 function inviteLink() {
-  const room = S.view ? S.view.room : '';
-  return location.origin + location.pathname + '#' + room;
+  return location.origin + location.pathname + '#' + S.session.link;
 }
 async function copyInvite() {
   const link = inviteLink();
@@ -1080,7 +1065,7 @@ async function createRoom(settings, name) {
     S.session = session;
     await session.create(name, settings);
     store.set('settings', settings);
-    history.replaceState(null, '', location.pathname + location.search + '#' + session.room);
+    history.replaceState(null, '', location.pathname + location.search + '#' + session.link);
     $('#dlg-settings').close();
     enterGame();
   } catch {
@@ -1130,9 +1115,15 @@ function buildHomeArt() {
   });
 }
 
-function boot() {
+async function boot() {
   buildSeats();
   buildHomeArt();
+  if (!globalThis.crypto || !crypto.subtle) {
+    homeNote('Questo browser non permette di proteggere la partita. Apri il sito in https con un browser aggiornato.', true);
+    $('#home-go').disabled = true;
+    return;
+  }
+  S.me = await loadIdentity(store);
   const room = parseRoom(location.hash);
   const saved = room ? HostSession.saved(store, room.id, S.me.id) : null;
   const name = $('#name');
@@ -1221,4 +1212,4 @@ function boot() {
   if (!name.value) name.focus();
 }
 
-boot();
+boot().catch(() => homeNote('Qualcosa è andato storto in avvio. Ricarica la pagina.', true));

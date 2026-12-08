@@ -2,27 +2,44 @@
 // Il browser di chi crea la stanza tiene la partita (mazzo e regole) e pubblica
 // lo stato; gli altri mandano solo le proprie mosse. I messaggi passano da un
 // relay MQTT pubblico e gratuito, quindi non serve nessun server nostro.
+// Il relay è pubblico: tutto ciò che ci passa è cifrato e autenticato (secure.js).
 
 import { createGame, applyAction, runPending, publicView, onTimeout, skipOffline, setOnline } from './engine.js';
+import * as sec from './secure.js';
 
 export const BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
 
 const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-export function randomCode(n) {
+function randomCode(n) {
   const a = new Uint32Array(n);
   crypto.getRandomValues(a);
   return [...a].map((x) => ALPHA[x % ALPHA.length]).join('');
 }
 
+// Link invito: "#<relay><codice stanza>.<chiave pubblica dell'host>".
+// La chiave resta nel link (dopo il #) e non viene mai mandata a nessun server.
 export function parseRoom(hash) {
-  const m = /^#?([0-9])([A-Z0-9]{6})$/.exec(String(hash || '').trim().toUpperCase());
+  const m = /^#?([0-9])([A-Za-z0-9]{6})\.([A-Za-z0-9_-]{44})$/.exec(String(hash || '').trim());
   if (!m || !BROKERS[Number(m[1])]) return null;
-  return { id: m[1] + m[2], broker: Number(m[1]) };
+  const id = m[1] + m[2].toUpperCase();
+  return { id, broker: Number(m[1]), hostKey: m[3], link: `${id}.${m[3]}` };
 }
 
-const topic = (room, t) => `bjamici/v1/${room}/${t}`;
+export async function loadIdentity(store) {
+  let me = store.get('me');
+  if (!me || !me.jwk || !me.pub || !me.id) {
+    me = await sec.newPlayerKeys();
+    store.set('me', me);
+  }
+  return me;
+}
+
+const topic = (room, t) => `bjamici/v2/${room}/${t}`;
 const OFFLINE_AFTER = 15000;
 const GRACE_AFTER_BYE = 8000;
+const MAX_PLAYERS = 24;
+const HOST_ONLY = ['start', 'settings', 'deal', 'kick', 'reset'];
+const HAND_PHASES = ['dealing', 'insurance', 'playing', 'dealer'];
 
 function connect(url, opts = {}) {
   return new Promise((resolve, reject) => {
@@ -79,6 +96,15 @@ function makeTimer() {
   }
 }
 
+// Le operazioni di cifratura sono asincrone: una coda le tiene in ordine.
+function makeQueue() {
+  let tail = Promise.resolve();
+  return (job) => {
+    tail = tail.then(job).catch(() => {});
+    return tail;
+  };
+}
+
 export class HostSession {
   constructor({ me, store, onView, onStatus }) {
     this.isHost = true;
@@ -86,27 +112,34 @@ export class HostSession {
     this.store = store;
     this.onView = onView;
     this.onStatus = onStatus;
-    this.keys = {};
+    this.pubs = {}; // id giocatore -> chiave pubblica
+    this.peers = {}; // id giocatore -> chiave privata condivisa con lui
     this.lastSeen = {};
     this.lastN = {};
     this.seq = 0;
+    this.sid = randomCode(8);
     this.timer = makeTimer();
     this.armed = null;
     this.armedId = null;
+    this.inq = makeQueue();
+    this.outq = makeQueue();
   }
 
   static saved(store, roomId, meId) {
     const s = store.get('host:' + roomId);
-    return s && s.state && s.state.hostId === meId ? s : null;
+    return s && s.hostJwk && s.state && s.state.hostId === meId ? s : null;
   }
 
   async create(name, settings) {
+    this.hostJwk = await sec.newHostKeys();
+    this.sec = await sec.hostSide(this.hostJwk);
+    const code = randomCode(6);
     let lastErr;
     for (let i = 0; i < BROKERS.length; i++) {
       try {
         this.onStatus('connecting');
-        const room = String(i) + randomCode(6);
-        this.client = await connect(BROKERS[i], this.willFor(room));
+        const room = String(i) + code;
+        this.client = await connect(BROKERS[i], await this.willFor(room));
         this.room = room;
         break;
       } catch (e) {
@@ -114,66 +147,91 @@ export class HostSession {
       }
     }
     if (!this.client) throw lastErr || new Error('Nessun relay raggiungibile');
+    this.link = `${this.room}.${this.sec.linkKey}`;
     this.state = createGame(settings, this.me.id);
     applyAction(this.state, this.me.id, { t: 'join', name });
     this.begin();
   }
 
   async resume(saved, name) {
-    const room = parseRoom(saved.room);
+    const room = parseRoom(saved.link);
+    this.hostJwk = saved.hostJwk;
+    this.sec = await sec.hostSide(this.hostJwk);
     this.onStatus('connecting');
-    this.client = await connect(BROKERS[room.broker], this.willFor(room.id));
+    this.client = await connect(BROKERS[room.broker], await this.willFor(room.id));
     this.room = room.id;
+    this.link = room.link;
     this.state = saved.state;
-    this.keys = saved.keys || {};
+    this.pubs = saved.pubs || {};
+    this.lastN = saved.lastN || {};
     this.seq = (saved.seq || 0) + 1;
+    for (const [pid, pub] of Object.entries(this.pubs)) {
+      try {
+        this.peers[pid] = await this.sec.pairKey(sec.b64u.dec(pub));
+      } catch {
+        delete this.pubs[pid];
+      }
+    }
     applyAction(this.state, this.me.id, { t: 'join', name });
     const now = Date.now();
     for (const id of Object.keys(this.state.players)) this.lastSeen[id] = now;
     this.begin();
   }
 
-  willFor(room) {
-    return { will: { topic: topic(room, 'hb'), payload: JSON.stringify({ off: 1 }), qos: 0, retain: false } };
+  // Messaggio dell'host per tutti: cifrato con la chiave di stanza e firmato.
+  async signed(obj) {
+    const body = await sec.seal(this.sec.roomKey, obj);
+    return sec.b64u.enc(sec.concat(await this.sec.sign(body), body));
+  }
+
+  async willFor(room) {
+    return { will: { topic: topic(room, 'hb'), payload: await this.signed({ off: 1, sid: this.sid }), qos: 0, retain: false } };
   }
 
   begin() {
     const c = this.client;
-    c.subscribe(topic(this.room, 'act/+'), { qos: 1 });
+    c.subscribe(topic(this.room, 'a/+'), { qos: 1 });
     c.on('connect', () => {
       this.onStatus('online');
       this.publish();
     });
     c.on('close', () => this.onStatus('reconnecting'));
-    c.on('message', (t, payload) => this.onMessage(t, payload));
+    c.on('message', (t, payload) => this.inq(() => this.onMessage(t, payload)));
     this.hb = setInterval(() => {
-      if (c.connected) c.publish(topic(this.room, 'hb'), JSON.stringify({ seq: this.seq }));
+      const seq = this.seq;
+      this.outq(async () => {
+        if (c.connected) c.publish(topic(this.room, 'hb'), await this.signed({ seq, sid: this.sid }));
+      });
       this.sweep();
     }, 4000);
     this.onStatus('online');
     this.pump();
   }
 
-  onMessage(t, payload) {
+  async onMessage(t, payload) {
     const pid = t.split('/').pop();
+    if (pid === this.me.id || !/^[a-f0-9]{10}$/.test(pid)) return;
     let a;
     try {
-      a = JSON.parse(payload.toString());
+      const raw = sec.b64u.dec(payload.toString());
+      const pub = raw.subarray(0, sec.PUB_LEN);
+      if (!this.peers[pid]) {
+        // l'identità di un giocatore è l'impronta della sua chiave: non si può prendere quella di un altro
+        if ((await sec.playerId(pub)) !== pid || Object.keys(this.peers).length >= MAX_PLAYERS) return;
+        this.peers[pid] = await this.sec.pairKey(pub);
+        this.pubs[pid] = sec.b64u.enc(pub);
+      }
+      a = await sec.open(this.peers[pid], raw.subarray(sec.PUB_LEN));
     } catch {
-      return;
+      return; // non decifrabile: non viene da quel giocatore
     }
-    if (!a || typeof a !== 'object' || pid === this.me.id || !/^[a-z0-9]{6,16}$/.test(pid)) return;
-    if (this.keys[pid] === undefined) {
-      if (a.t !== 'join' || typeof a.k !== 'string') return;
-      this.keys[pid] = a.k;
-    } else if (this.keys[pid] !== a.k) {
-      return;
-    }
+    if (!a || typeof a !== 'object') return;
     if (a.t === 'bye') {
       // Chi ricarica la pagina ha qualche secondo per tornare prima di perdere il turno.
       this.lastSeen[pid] = Math.min(this.lastSeen[pid] || 0, Date.now() - OFFLINE_AFTER + GRACE_AFTER_BYE);
       return;
     }
+    // il contatore blocca chi ritrasmette un vecchio messaggio registrato
     if (typeof a.n !== 'number' || a.n <= (this.lastN[pid] || 0)) return;
     this.lastN[pid] = a.n;
     this.lastSeen[pid] = Date.now();
@@ -186,7 +244,7 @@ export class HostSession {
       this.pump();
       return;
     }
-    if (['start', 'settings', 'deal', 'kick', 'reset'].includes(a.t)) return;
+    if (HOST_ONLY.includes(a.t)) return;
     const r = applyAction(this.state, pid, a, Date.now());
     if (r.ok || back) this.pump();
   }
@@ -211,7 +269,15 @@ export class HostSession {
     const now = Date.now();
     skipOffline(this.state, now);
     this.publish();
-    this.store.set('host:' + this.room, { room: this.room, state: this.state, keys: this.keys, seq: this.seq, at: now });
+    this.store.set('host:' + this.room, {
+      link: this.link,
+      hostJwk: this.hostJwk,
+      state: this.state,
+      pubs: this.pubs,
+      lastN: this.lastN,
+      seq: this.seq,
+      at: now,
+    });
     this.schedule();
   }
 
@@ -241,18 +307,23 @@ export class HostSession {
     const seq = ++this.seq;
     const stamp = (v) => Object.assign(v, { seq, room: this.room });
     const s = this.state;
-    const live = this.client.connected;
-    const secret = s.settings.hideSecond && ['dealing', 'insurance', 'playing', 'dealer'].includes(s.phase);
-    // Con la seconda carta coperta ognuno riceve la propria vista su un canale suo,
-    // prima di quella comune: così le sue carte non compaiono mai nei messaggi degli altri.
-    if (secret && live) {
+    const c = this.client;
+    const secret = s.settings.hideSecond && HAND_PHASES.includes(s.phase);
+    // Con la seconda carta coperta ognuno riceve la propria vista, cifrata solo per lui,
+    // prima di quella comune: le sue carte non compaiono mai nei messaggi degli altri.
+    const personal = [];
+    if (secret) {
       for (const p of Object.values(s.players)) {
-        if (p.id === this.me.id || !p.inRound || !this.keys[p.id]) continue;
-        this.client.publish(topic(this.room, `view/${p.id}/${this.keys[p.id]}`), JSON.stringify(stamp(publicView(s, now, p.id))), { qos: 1 });
+        if (p.id === this.me.id || !p.inRound || !this.peers[p.id]) continue;
+        personal.push([p.id, this.peers[p.id], stamp(publicView(s, now, p.id))]);
       }
     }
     const shared = stamp(publicView(s, now));
-    if (live) this.client.publish(topic(this.room, 'state'), JSON.stringify(shared), { qos: 1, retain: true });
+    this.outq(async () => {
+      if (!c.connected) return;
+      for (const [pid, key, view] of personal) c.publish(topic(this.room, 'v/' + pid), sec.b64u.enc(await sec.seal(key, view)), { qos: 1 });
+      c.publish(topic(this.room, 's'), await this.signed(shared), { qos: 1, retain: true });
+    });
     this.view = secret ? stamp(publicView(s, now, this.me.id)) : shared;
     this.onView(this.view);
   }
@@ -269,21 +340,36 @@ export class ClientSession {
     this.isHost = false;
     this.me = me;
     this.room = room;
+    this.link = room.link;
     this.onView = onView;
     this.onStatus = onStatus;
     this.n = Date.now();
     this.seq = -1;
+    this.sid = null;
     this.hostSeen = 0;
     this.hostAway = false;
+    this.inq = makeQueue();
+    this.outq = makeQueue();
+  }
+
+  topics() {
+    const r = this.room.id;
+    return [topic(r, 's'), topic(r, 'hb'), topic(r, 'v/' + this.me.id)];
+  }
+
+  // Le mie mosse: cifrate con la chiave che condivido solo con l'host.
+  async packet(a) {
+    return sec.b64u.enc(sec.concat(this.sec.pub, await sec.seal(this.sec.pairKey, a)));
   }
 
   async open(name) {
     this.name = name;
+    this.sec = await sec.clientSide(this.me, this.room.hostKey);
     this.onStatus('connecting');
-    const will = { topic: topic(this.room.id, 'act/' + this.me.id), payload: JSON.stringify({ t: 'bye', k: this.me.key }), qos: 0, retain: false };
+    const will = { topic: topic(this.room.id, 'a/' + this.me.id), payload: await this.packet({ t: 'bye' }), qos: 0, retain: false };
     this.client = await connect(BROKERS[this.room.broker], { will });
     const c = this.client;
-    c.on('message', (t, payload) => this.onMessage(t, payload));
+    c.on('message', (t, payload) => this.inq(() => this.onMessage(t, payload)));
     c.on('connect', () => {
       c.subscribe(this.topics(), { qos: 1 });
       this.send({ t: 'join', name: this.name });
@@ -304,45 +390,46 @@ export class ClientSession {
     this.onStatus('online');
   }
 
-  topics() {
-    const r = this.room.id;
-    return [topic(r, 'state'), topic(r, 'hb'), topic(r, `view/${this.me.id}/${this.me.key}`)];
+  // Dall'host a tutti: accetto solo ciò che porta la sua firma.
+  async fromHost(payload) {
+    const raw = sec.b64u.dec(payload.toString());
+    const sig = raw.subarray(0, sec.SIG_LEN);
+    const body = raw.subarray(sec.SIG_LEN);
+    if (!(await this.sec.verify(sig, body))) throw new Error('firma non valida');
+    return sec.open(this.sec.roomKey, body);
   }
 
-  onMessage(t, payload) {
+  async onMessage(t, payload) {
     let m;
+    const mine = t.includes('/v/');
     try {
-      m = JSON.parse(payload.toString());
+      m = mine ? await sec.open(this.sec.pairKey, sec.b64u.dec(payload.toString())) : await this.fromHost(payload);
     } catch {
-      return;
+      return; // falso o corrotto: ignorato
     }
     if (!m || typeof m !== 'object') return;
     if (t.endsWith('/hb')) {
       if (m.off) {
+        if (m.sid !== this.sid) return; // "host uscito" di una vecchia sessione
         this.hostSeen = 0;
         this.hostAway = true;
         this.onStatus('host-away');
         return;
       }
+      if (typeof m.seq !== 'number' || m.seq < this.seq) return;
+      this.sid = m.sid;
       this.sawHost();
-      if (typeof m.seq === 'number' && m.seq !== this.seq) this.send({ t: 'hello' });
+      if (m.seq > this.seq) this.send({ t: 'hello' });
       return;
     }
     if (typeof m.seq !== 'number' || !m.players || !m.settings) return;
+    // Uno stato più vecchio di quello che ho già visto è una ritrasmissione: lo scarto.
+    if (m.seq < this.seq || (!mine && m.seq === this.seq)) return;
     // Lo stato conservato dal relay può essere vecchio: vale come "host presente" solo se è fresco.
     if (this.seq !== -1) this.sawHost();
-    if (t.includes('/view/')) {
-      // la mia vista personale, con le mie carte scoperte
-      if (m.seq < this.seq) return;
-      clearTimeout(this.holdTimer);
-      this.held = null;
-      this.show(m);
-      return;
-    }
-    if (m.seq === this.seq) return;
     clearTimeout(this.holdTimer);
     this.held = null;
-    if (this.needsOwnView(m)) {
+    if (!mine && this.needsOwnView(m)) {
       // la vista comune nasconde anche le mie carte: aspetto un attimo quella personale
       this.held = m;
       this.holdTimer = setTimeout(() => {
@@ -378,7 +465,9 @@ export class ClientSession {
   send(a) {
     if (!this.client) return;
     this.n = Math.max(this.n + 1, Date.now());
-    this.client.publish(topic(this.room.id, 'act/' + this.me.id), JSON.stringify({ ...a, k: this.me.key, n: this.n }), { qos: 1 });
+    const msg = { ...a, n: this.n };
+    const c = this.client;
+    this.outq(async () => c.publish(topic(this.room.id, 'a/' + this.me.id), await this.packet(msg), { qos: 1 }));
   }
 
   act(a) {
@@ -388,9 +477,11 @@ export class ClientSession {
 
   close() {
     clearInterval(this.pinger);
+    clearTimeout(this.holdTimer);
     if (this.client) {
       this.send({ t: 'bye' });
-      this.client.end();
+      const c = this.client;
+      this.outq(async () => c.end());
     }
   }
 }
